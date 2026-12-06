@@ -23,7 +23,8 @@ WHAT IT DOES
          - every game's two rows must have mirrored PF/PA (A's PF == H's PA)
          - both rows must have the same OT flag
          - no duplicate (Date, Team, Opp) pairs
-         - no past-dated game left blank after the update
+         - no game more than a day old left blank (a WARNING by default so one
+           postponed/in-progress game never blocks the rest; --strict makes it an error)
        Anything that fails is printed and the row is left untouched — it
        never writes a value it isn't confident about.
     6. Saves the file in place (only if there were no validation failures
@@ -47,6 +48,19 @@ from datetime import date, datetime, timedelta
 
 import openpyxl
 import requests
+
+def get_today() -> date:
+    """Today's date in US Pacific time, not the runner's UTC clock.
+
+    GitHub runners are on UTC, so after ~5 PM Pacific `date.today()` already
+    said "tomorrow" and tonight's still-in-progress games looked like past games
+    with missing scores."""
+    try:
+        from zoneinfo import ZoneInfo
+        return datetime.now(ZoneInfo("America/Los_Angeles")).date()
+    except Exception:  # e.g. Windows without the tzdata package
+        return date.today()
+
 
 ESPN_SCOREBOARD_URL = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard"
 
@@ -172,6 +186,8 @@ def main():
     ap.add_argument("--start", help="YYYY-MM-DD, or 'today'")
     ap.add_argument("--end", help="YYYY-MM-DD, or 'today'")
     ap.add_argument("--date", help="Single date YYYY-MM-DD, shorthand for --start/--end the same day")
+    ap.add_argument("--strict", action="store_true",
+                    help="Treat stale blank rows (more than a day old) as errors that block saving")
     ap.add_argument("--diagnose-date", help="Print raw ESPN team names for YYYY-MM-DD and exit, no file changes")
     args = ap.parse_args()
 
@@ -192,7 +208,7 @@ def main():
     rows = list(ws.iter_rows(min_row=2))
 
     # Figure out which dates to fetch.
-    today = date.today()
+    today = get_today()
     if args.date:
         target_dates = {datetime.strptime(args.date, "%Y-%m-%d").date()}
     elif args.start or args.end:
@@ -253,9 +269,13 @@ def main():
             filled += 1
 
     print(f"Filled {filled} row(s). {already_had_value} already had scores. {unmatched} unmatched game(s).")
+    if unmatched:
+        print(f"::warning::{unmatched} finished ESPN game(s) had no matching sheet row "
+              f"(team code or date mismatch?) - see the log above")
 
     # ---- Validation pass over the whole sheet before saving ----
     errors = []
+    stale_blanks = []
     seen_pairs = {}
     for r in rows:
         dcell = r[c_date - 1].value
@@ -265,11 +285,13 @@ def main():
         team, opp = r[c_team - 1].value, r[c_opp - 1].value
         pf, pa, ot = r[c_pf - 1].value, r[c_pa - 1].value, r[c_ot - 1].value
 
-        if pf is None and gdate < today:
-            errors.append(f"{gdate} {team} vs {opp}: game is in the past but still has no score")
-            continue
         if pf is None:
-            continue  # future game, fine
+            # Blank rows never block saving: today's games may still be in
+            # progress, and yesterday's late games may not be final yet.
+            # Only rows 2+ days old are suspicious (postponed / moved / wrong code).
+            if gdate < today - timedelta(days=1):
+                stale_blanks.append(f"{gdate} {team} vs {opp}")
+            continue
 
         mirror_key = (gdate, opp, team)  # the other team's row
         mirror = lookup.get(mirror_key)
@@ -289,6 +311,14 @@ def main():
         if dupe_key in seen_pairs:
             errors.append(f"{gdate} {team} vs {opp}: duplicate row")
         seen_pairs[dupe_key] = True
+
+    if stale_blanks:
+        if args.strict:
+            errors.extend(f"{s}: game is more than a day old but still has no score" for s in stale_blanks)
+        else:
+            shown = "; ".join(stale_blanks[:8]) + (" ..." if len(stale_blanks) > 8 else "")
+            print(f"::warning::{len(stale_blanks)} row(s) more than a day old still have no score "
+                  f"(postponed? moved date? wrong team code?): {shown}")
 
     if errors:
         print(f"\n{len(errors)} validation issue(s) found — NOT saving the file:")
