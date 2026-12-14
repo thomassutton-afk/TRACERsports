@@ -67,3 +67,6 @@ DBs/cfb/espn_cache/
 
 # CFB databases stay out of git
 DBs/cfb_elo*.db
+
+# CFB databases stay out of git
+DBs/cfb_elo*.db
