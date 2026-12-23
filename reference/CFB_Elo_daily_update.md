@@ -10,7 +10,7 @@ Run this each time a batch of games has finished. It is safe to run mid-slate an
 ### 1. Pull final scores from ESPN (from `DBs`)
 
 ```bat
-cd C:\Users\tjsut\tracersports-app\DBs
+cd C:\Users\tjsut\TRACERsports\DBs
 python update_cfb_results.py --file cfb\Results\CFB_2026_Results.xlsx
 ```
 
